@@ -67,14 +67,26 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (cmd == "texts" && argc >= 3) {
+    // 先頭は phrases() と同じ並び（データの text 番号と対応）。その後ろに学習用の言い回しの飾り付き版。
     FILE* f = std::fopen(argv[2], "wb");
-    for (auto& p : phrases()) {
-      std::fprintf(f, "%d\t%d\t%s\t", p.intent, p.test ? 1 : 0, p.text);
-      auto ids = tokenize(p.text);
+    auto row = [&](int intent, bool test, const std::string& t) {
+      std::fprintf(f, "%d\t%d\t%s\t", intent, test ? 1 : 0, t.c_str());
+      auto ids = tokenize(t);
       for (size_t i = 0; i < ids.size(); i++) std::fprintf(f, "%s%d", i ? " " : "", ids[i]);
       std::fprintf(f, "\n");
+    };
+    for (auto& p : phrases()) row(p.intent, p.test, p.text);
+    int extra = 0;
+    for (auto& p : phrases()) {
+      if (p.test) continue;
+      for (auto& v : affixed(p.text)) {
+        bool clash = false;  // 評価用の文そのものになってしまうものは入れない
+        for (auto& q : phrases()) if (q.test && v == q.text) clash = true;
+        if (!clash) { row(p.intent, false, v); extra++; }
+      }
     }
     std::fclose(f);
+    std::printf("%zu phrases + %d affixed variants\n", phrases().size(), extra);
     return 0;
   }
   if (cmd == "gen" && argc >= 5) {

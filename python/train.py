@@ -111,7 +111,10 @@ def main():
             # 指示文はその意図の「学習用の言い回し」からランダムに引き直す（言い回しに依存させない）
             it = mb[:, 3].long()
             ti = table[it, torch.randint(0, K, (B,), device=dev)]
-            g, b, logit = m.text(tok[ti], mask[ti])
+            # 文字 n-gram の 2 割をランダムに落とす（最低 1 つは残す）
+            mk = mask[ti] * (torch.rand(mask[ti].shape, device=dev) > 0.2).float()
+            mk[:, 0] = torch.maximum(mk[:, 0], (mk.sum(1) == 0).float())
+            g, b, logit = m.text(tok[ti], mk)
             o = m(x, mb[:, 0], g, b)
             ls = F.smooth_l1_loss(o[:, 0], mb[:, 1] / 0.5, beta=0.05) * 4
             lv = F.smooth_l1_loss(o[:, 1], mb[:, 2] / 20, beta=0.05)

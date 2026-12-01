@@ -48,6 +48,22 @@ inline const std::vector<Phrase>& phrases() {
   return P;
 }
 
+// 学習用の言い回しに付ける、意図とは関係のない飾りの言葉（どの意図にも同じように付ける）。
+// 「ください」が特定の意図と結びつく、といった偶然の手がかりを消すため。1 文に付けるのは 1 つだけ。
+inline bool isAscii(const char* s) { for (; *s; s++) if ((unsigned char)*s >= 0x80) return false; return true; }
+inline std::vector<std::string> affixed(const char* base) {
+  static const char* jaPre[] = {"すみません、", "じゃあ", "えっと、", "それでは"};
+  static const char* jaSuf[] = {"ください", "お願い", "ね", "よ", "お願いします"};
+  static const char* enPre[] = {"please ", "ok ", "hey ", "can you "};
+  static const char* enSuf[] = {" please", " now", " ok", " thanks"};
+  std::vector<std::string> v;
+  bool en = isAscii(base);
+  for (const char* p : en ? enPre : jaPre) v.push_back(std::string(p) + base);
+  if (en) for (const char* s : enSuf) v.push_back(std::string(base) + s);
+  else for (const char* s : jaSuf) v.push_back(std::string(base) + s);
+  return v;
+}
+
 // UTF-8 をコードポイント列に。ASCII は小文字に、句読点と全角/半角スペースは区切りとして空白 1 つに。
 inline std::vector<uint32_t> normalize(const std::string& s) {
   std::vector<uint32_t> cp;
