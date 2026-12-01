@@ -16,7 +16,7 @@
   .stage { position:relative; background:#000; border-radius:10px; overflow:hidden; border:1px solid var(--line); }
   #view { width:100%; display:block; aspect-ratio:16/9; }
   .inset { position:absolute; left:10px; top:10px; background:rgba(0,0,0,.55); padding:6px; border-radius:8px; }
-  .inset canvas { width:200px; height:100px; image-rendering:pixelated; display:block; border-radius:3px; }
+  .inset canvas { width:256px; height:128px; image-rendering:pixelated; display:block; border-radius:3px; }
   .inset span { font-size:11px; color:#cfd6e0; display:block; margin-top:3px; }
   .hud { position:absolute; right:10px; top:10px; background:rgba(0,0,0,.55); padding:8px 12px; border-radius:8px; text-align:right; font-variant-numeric: tabular-nums; }
   .hud b { font-size:26px; }
@@ -53,13 +53,13 @@
 <body>
 <header>
   <h1>VLA Drive — 言葉で指示する自動運転</h1>
-  <p>車載カメラの画像（80×40）と指示文だけを見て、C++ の小さな VLA（Vision-Language-Action）モデルがハンドルと速度を決めます。WebAssembly で動き、3D は WebGL を使わずソフトウェアで描いています。</p>
+  <p>車載カメラの画像（128×64）と指示文だけを見て、C++ の小さな VLA（Vision-Language-Action）モデルがハンドルと速度を決めます。WebAssembly で動き、3D は WebGL を使わずソフトウェアで描いています。</p>
 </header>
 <main>
   <section>
     <div class="stage">
       <canvas id="view" width="640" height="360"></canvas>
-      <div class="inset"><canvas id="cam" width="80" height="40"></canvas><span>VLA が見ている画像</span></div>
+      <div class="inset"><canvas id="cam" width="128" height="64"></canvas><span>VLA が見ている画像</span></div>
       <div class="hud"><b id="spd">0</b> km/h<br><span id="mode-l" style="color:var(--dim);font-size:12px"></span></div>
       <div class="banner" id="banner"></div>
       <div id="loading">読み込み中…</div>
@@ -90,6 +90,9 @@
         <label for="npc">他車</label><input type="range" id="npc" min="0" max="14" value="8" style="flex:1"><span id="npcv">8</span>
       </div>
       <div class="row" style="margin-top:8px">
+        <label for="ped">歩行者</label><input type="range" id="ped" min="0" max="30" value="12" style="flex:1"><span id="pedv">12</span>
+      </div>
+      <div class="row" style="margin-top:8px">
         <button id="reset">リセット</button><button id="track">別のコース</button>
       </div>
     </div>
@@ -100,11 +103,12 @@
         <div><span>目標速度</span><b id="vt">0</b> km/h</div>
         <div><span>走行距離</span><b id="dist">0</b> km</div>
         <div><span>衝突・コースアウト</span><b id="crash">0</b> 回</div>
+        <div><span>信号無視</span><b id="red">0</b> 回</div>
       </div>
     </div>
   </aside>
 </main>
-<footer>左側通行です。左が走行車線、右が追い越し車線。「急いで」系の指示では、前の遅い車を右車線から追い越して左に戻ります。</footer>
+<footer>左側通行です。左が走行車線、右が追い越し車線。「急いで」系の指示では、前の遅い車を右車線から追い越して左に戻ります。交差点と横断歩道では信号を守り、渡っている歩行者がいれば停止線で止まります（交差点の近くでは車線変更しません）。</footer>
 <script src="vla_drive.js"></script>
 <script>
 const INTENTS = ["左車線キープ", "右車線キープ", "ゆっくり", "追い越し・急ぐ", "停止"];
@@ -119,7 +123,7 @@ createVD().then(M => {
   document.getElementById("loading").remove();
   const view = document.getElementById("view").getContext("2d");
   const cam = document.getElementById("cam").getContext("2d");
-  const img = view.createImageData(W, H), cimg = cam.createImageData(80, 40);
+  const img = view.createImageData(W, H), cimg = cam.createImageData(128, 64);
   const setText = t => { const n = M.lengthBytesUTF8(t) + 1, p = M._malloc(n); M.stringToUTF8(t, p, n); M._vd_set_text(p); M._free(p); };
   const $ = id => document.getElementById(id);
   // 指示
@@ -139,6 +143,7 @@ createVD().then(M => {
   $("views").onclick = e => { const v = e.target.dataset.v; if (v === undefined) return; M._vd_set_view(+v);
     for (const b of $("views").children) b.classList.toggle("on", b === e.target); };
   $("npc").oninput = e => { $("npcv").textContent = e.target.value; M._vd_set_npc(+e.target.value); };
+  $("ped").oninput = e => { $("pedv").textContent = e.target.value; M._vd_set_ped(+e.target.value); };
   $("reset").onclick = () => M._vd_reset();
   $("track").onclick = () => M._vd_new_track(4000 + Math.floor(Math.random() * 100000));
   // 手動運転のキー
@@ -155,19 +160,20 @@ createVD().then(M => {
     if (n > 0) {
       M._vd_step(n);
       img.data.set(M.HEAPU8.subarray(M._vd_fb(), M._vd_fb() + W * H * 4)); view.putImageData(img, 0, 0);
-      cimg.data.set(M.HEAPU8.subarray(M._vd_cam(), M._vd_cam() + 80 * 40 * 4)); cam.putImageData(cimg, 0, 0);
+      cimg.data.set(M.HEAPU8.subarray(M._vd_cam(), M._vd_cam() + 128 * 64 * 4)); cam.putImageData(cimg, 0, 0);
       const o = M.HEAPF32.subarray(M._vd_info() / 4, M._vd_info() / 4 + 16);
       $("spd").textContent = (o[0] * 3.6).toFixed(0);
       $("st").textContent = (o[1] * 180 / Math.PI).toFixed(1);
       $("vt").textContent = (o[2] * 3.6).toFixed(0);
       $("dist").textContent = (o[6] / 1000).toFixed(2);
       $("crash").textContent = o[5].toFixed(0);
+      $("red").textContent = o[14].toFixed(0);
       $("mode-l").textContent = modeNames[mode];
       let top = 0; for (let i = 1; i < 5; i++) if (o[8 + i] > o[8 + top]) top = i;
       bars.forEach((b, i) => { b.classList.toggle("top", i === top); b.querySelector("u").style.width = (o[8 + i] * 100).toFixed(0) + "%";
         b.querySelector("em").textContent = (o[8 + i] * 100).toFixed(0) + "%"; });
       const bn = $("banner");
-      if (o[4] > 0) { bn.style.display = "block"; bn.textContent = o[4] === 1 ? "衝突！" : "コースアウト！"; } else bn.style.display = "none";
+      if (o[4] > 0) { bn.style.display = "block"; bn.textContent = {1: "前の車に衝突！", 2: "交差点で横からの車と衝突！", 3: "歩行者と接触！", 9: "コースアウト！"}[o[4]] || "衝突！"; } else bn.style.display = "none";
     }
     requestAnimationFrame(frame);
   }

@@ -21,10 +21,10 @@ int mode = 0;  // 0 = VLA, 1 = お手本, 2 = 手動
 int view = 0;  // 0 = 追跡, 1 = 車載
 int keys = 0;  // bit0 上, bit1 下, bit2 左, bit3 右
 uint32_t trackSeed = 4242, sceneSeed = 1;
-int nNpc = 8;
+int nNpc = 8, nPed = 12;
 float chaseYaw = 0, lastSteer = 0, lastV = 0, manualSteer = 0, manualV = 0;
 float crashTimer = -1;
-int crashes = 0;
+int crashes = 0, redRunsTotal = 0;
 double dist = 0;
 const float DT = 1.0f / 30;
 
@@ -34,8 +34,9 @@ int argmaxIntent() {
   return a;
 }
 void doReset() {
+  redRunsTotal += world.redRuns;
   world.collided = world.offroad = false;
-  world.reset(trackSeed, sceneSeed++, nNpc, 0, 8);
+  world.reset(trackSeed, sceneSeed++, nNpc, 0, 8, nPed);
   if (deco.trackSeed != world.track.seed) buildDeco(world.track, deco);
   expert = Expert{};
   chaseYaw = world.ego.h; crashTimer = -1;
@@ -60,6 +61,7 @@ EMSCRIPTEN_KEEPALIVE void vd_set_mode(int m) { mode = m; manualSteer = world.ego
 EMSCRIPTEN_KEEPALIVE void vd_set_view(int v) { view = v; }
 EMSCRIPTEN_KEEPALIVE void vd_set_keys(int k) { keys = k; }
 EMSCRIPTEN_KEEPALIVE void vd_set_npc(int n) { nNpc = n; doReset(); }
+EMSCRIPTEN_KEEPALIVE void vd_set_ped(int n) { nPed = n; doReset(); }
 EMSCRIPTEN_KEEPALIVE void vd_new_track(int seed) { trackSeed = (uint32_t)seed; doReset(); }
 EMSCRIPTEN_KEEPALIVE void vd_reset() { doReset(); }
 
@@ -96,14 +98,14 @@ EMSCRIPTEN_KEEPALIVE void vd_step(int n) {
 }
 EMSCRIPTEN_KEEPALIVE uint32_t* vd_fb() { return screen.px.data(); }
 EMSCRIPTEN_KEEPALIVE uint32_t* vd_cam() { return camRGBA.data(); }
-// 画面表示用の数値: [速度, 舵角, 目標速度, 横位置, 衝突中, 衝突回数, 走行距離, 時刻, 意図の確率 x5, 他車数]
+// 画面表示用の数値: [速度, 舵角, 目標速度, 横位置, 衝突の種類(1 車,2 横道の車,3 歩行者,9 コースアウト), 衝突回数, 走行距離, 時刻, 意図の確率 x5, 他車数, 信号無視]
 EMSCRIPTEN_KEEPALIVE float* vd_info() {
   static float o[16];
   auto p = policy.intentProbs();
   o[0] = world.ego.v; o[1] = lastSteer; o[2] = lastV; o[3] = world.ego.d;
-  o[4] = crashTimer >= 0 ? (world.collided ? 1.f : 2.f) : 0.f; o[5] = (float)crashes; o[6] = (float)dist; o[7] = world.time;
+  o[4] = crashTimer >= 0 ? (world.collided ? (float)world.crashKind : 9.f) : 0.f; o[5] = (float)crashes; o[6] = (float)dist; o[7] = world.time;
   for (int i = 0; i < N_INTENT; i++) o[8 + i] = p[i];
-  o[13] = (float)world.npc.size();
+  o[13] = (float)world.npc.size(); o[14] = (float)(redRunsTotal + world.redRuns);
   return o;
 }
 }

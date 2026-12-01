@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include "policy.hpp"
+#include <algorithm>
 
 using namespace vd;
 
@@ -46,9 +47,16 @@ int main(int argc, char** argv) {
 
   if (cmd == "render" && argc >= 5) {
     int W = argc > 6 ? std::atoi(argv[5]) : 640, H = argc > 6 ? std::atoi(argv[6]) : 360;
-    World w; w.reset(std::atoi(argv[2]), std::atoi(argv[3]), 8, 0, 10);
+    World w; w.reset(std::atoi(argv[2]), std::atoi(argv[3]), 8, 0, 10, 16);
     SceneDeco dc; buildDeco(w.track, dc);
-    Expert ex; for (int i = 0; i < 60; i++) { float s, v; ex.act(w, KEEP_LEFT, dt, s, v); w.step(s, v, dt); }
+    int ck = argc > 7 ? std::atoi(argv[7]) : -1;  // 交差点 ck の手前に置く
+    if (ck >= 0 && ck < (int)w.track.cross.size()) {
+      float s0 = w.track.cross[ck].stopS - (argc > 8 ? std::atof(argv[8]) : 25);
+      V2 P = w.track.at(s0, LANE_L); w.ego.x = P.x; w.ego.z = P.z; w.ego.h = w.track.headingAt(s0); w.egoHint = -1; w.updateEgoFrenet();
+      w.time = argc > 9 ? std::atof(argv[9]) - w.track.cross[ck].offset + 2 * CYCLE : w.time;
+    }
+    Expert ex; for (int i = 0; i < 6; i++) { float s, v; ex.act(w, KEEP_LEFT, dt, s, v); w.step(s, v, dt); }
+    for (auto& c : w.track.cross) std::printf("crossing type %d at s=%.0f\n", c.type, c.s);
     Raster R; R.resize(W, H);
     float sy = w.ego.h; chaseCamera(R.cam, w.ego, sy); drawWorld(R, w, dc, true);
     writePPM(argv[4], R);
@@ -84,7 +92,7 @@ int main(int argc, char** argv) {
       auto pickIntent = [&]() { float u = r.uni(); return u < 0.2f ? KEEP_LEFT : u < 0.38f ? KEEP_RIGHT : u < 0.53f ? SLOW : u < 0.88f ? OVERTAKE : STOP; };
       int intent = pickIntent();
       int nNpc = r.irange(13);
-      World w; w.reset(tseed, r.next(), nNpc, intent == KEEP_RIGHT ? 1 : (r.uni() < 0.2f ? 1 : 0), r.uni(0, 18));
+      World w; w.reset(tseed, r.next(), nNpc, intent == KEEP_RIGHT ? 1 : (r.uni() < 0.2f ? 1 : 0), r.uni(0, 18), r.irange(18), r.uni() < 0.85f);
       SceneDeco dc; buildDeco(w.track, dc);
       Expert ex; Ou ou;
       auto pickText = [&](int it) { auto v = phrasesOf(it, false); return v[r.irange((int)v.size())]; };
@@ -92,7 +100,7 @@ int main(int argc, char** argv) {
       // この区間を誰が運転するか: 方策（DAgger）か、ノイズ入りのお手本か
       bool polDrive = usePol && r.uni() < pPol;
       float noiseSigma = r.uni(0.0f, 0.12f);
-      float nextSwitch = r.uni(6, 20), stopT = 0;
+      float nextSwitch = w.time + r.uni(6, 20), stopT = 0;
       int steps = (int)(r.uni(30, 50) / dt);
       for (int k = 0; k < steps; k++) {
         if (w.time > nextSwitch || stopT > 3) {
@@ -129,13 +137,14 @@ int main(int argc, char** argv) {
     int eps = std::atoi(argv[3]); bool test = std::string(argv[4]) == "test";
     uint32_t seed0 = argc >= 6 ? std::atoi(argv[5]) : 777;
     OnboardCam oc; std::vector<uint8_t> img(CAM_W * CAM_H * 3);
-    std::printf("%-16s %5s %6s %7s %8s %8s %8s %7s\n", "intent", "eps", "crash", "offroad", "laneErr", "speed", "passed", "textOK");
+    std::printf("%-16s %5s %6s %7s %8s %8s %8s %7s %6s\n", "intent", "eps", "crash", "offroad", "laneErr", "speed", "passed", "textOK", "redRun");
+    long allRed = 0;
     for (int it = 0; it < N_INTENT; it++) {
-      int crash = 0, off = 0; double laneErr = 0, speed = 0; long nLane = 0, nSp = 0, passed = 0, textOK = 0;
+      int crash = 0, off = 0, red = 0; double laneErr = 0, speed = 0; long nLane = 0, nSp = 0, passed = 0, textOK = 0;
       auto ph = phrasesOf(it, test);
       for (int e = 0; e < eps; e++) {
         Rng r(seed0 * 7777u + it * 1000 + e);
-        World w; w.reset(4000 + r.irange(1000), r.next(), 4 + r.irange(9), it == KEEP_RIGHT ? 1 : 0, r.uni(5, 14));
+        World w; w.reset(4000 + r.irange(1000), r.next(), 4 + r.irange(9), it == KEEP_RIGHT ? 1 : 0, r.uni(5, 14), 12);
         SceneDeco dc; buildDeco(w.track, dc);
         Expert ex;
         const char* text = phrases()[ph[e % ph.size()]].text;
@@ -151,7 +160,7 @@ int main(int argc, char** argv) {
           float s, v; ex.act(w, it, dt, s, v);
           if (!expert) { oc.capture(w, dc, img.data()); P.act(img.data(), w.ego.v, s, v); }
           w.step(s, v, dt);
-          if (w.time > 5) {
+          if (k * dt > 5) {
             if (it != OVERTAKE) { laneErr += std::fabs(w.ego.d - (spec(it).lane ? LANE_R : LANE_L)); nLane++; }
             speed += w.ego.v; nSp++;
           }
@@ -162,10 +171,12 @@ int main(int argc, char** argv) {
           }
           if (w.collided || w.offroad) break;
         }
-        crash += w.collided; off += w.offroad && !w.collided;
+        if (w.collided) std::fprintf(stderr, "  crash kind %d t=%.1f v=%.1f d=%.2f\n", w.crashKind, w.time, w.ego.v, w.ego.d);
+        crash += w.collided; off += w.offroad && !w.collided; red += w.redRuns;
       }
-      std::printf("%-16s %5d %6d %7d %8.2f %8.2f %8.2f %7.2f\n", intentName(it), eps, crash, off, nLane ? laneErr / nLane : 0.0,
-                  nSp ? speed / nSp : 0.0, (double)passed / eps, (double)textOK / eps);
+      std::printf("%-16s %5d %6d %7d %8.2f %8.2f %8.2f %7.2f %6d\n", intentName(it), eps, crash, off, nLane ? laneErr / nLane : 0.0,
+                  nSp ? speed / nSp : 0.0, (double)passed / eps, (double)textOK / eps, red);
+      allRed += red;
     }
     return 0;
   }
@@ -189,7 +200,7 @@ int main(int argc, char** argv) {
     int every = argc >= 8 ? std::atoi(argv[7]) : 15;
     int intent = KEEP_LEFT;
     for (auto& p : phrases()) if (text == p.text) intent = p.intent;
-    World w; w.reset(std::atoi(argv[3]), 5, 8, 0, 10);
+    World w; w.reset(std::atoi(argv[3]), 5, 8, 0, 10, 14);
     SceneDeco dc; buildDeco(w.track, dc);
     Expert ex; OnboardCam oc; std::vector<uint8_t> img(CAM_W * CAM_H * 3);
     Raster R; R.resize(640, 360); float sy = w.ego.h;

@@ -10,7 +10,7 @@ EMXX="$EMSDK/upstream/emscripten/em++.bat"
 mkdir -p docs
 "$EMXX" -O3 -std=c++17 -Icpp web/main.cpp -o docs/vla_drive.js \
   -sMODULARIZE=1 -sEXPORT_NAME=createVD -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=web \
-  -sEXPORTED_FUNCTIONS=_main,_malloc,_free,_vd_init,_vd_set_text,_vd_set_mode,_vd_set_view,_vd_set_keys,_vd_set_npc,_vd_new_track,_vd_reset,_vd_step,_vd_fb,_vd_cam,_vd_info \
+  -sEXPORTED_FUNCTIONS=_main,_malloc,_free,_vd_init,_vd_set_text,_vd_set_mode,_vd_set_view,_vd_set_keys,_vd_set_npc,_vd_set_ped,_vd_new_track,_vd_reset,_vd_step,_vd_fb,_vd_cam,_vd_info \
   -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF32,lengthBytesUTF8,stringToUTF8 \
   --embed-file "$POLICY@/policy.bin"
 cp web/index.html docs/index.html

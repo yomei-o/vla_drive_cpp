@@ -1,5 +1,5 @@
 // policy.hpp — VLA 本体の推論（C++、依存なし）。python/train.py の DrivePolicy と同じ計算。
-//   画像 3x40x80 → conv x4 → fc 128 ─┐
+//   画像 3x64x128 → conv x4 → fc 128 ─┐
 //   指示文 → n-gram 埋め込みの平均 → 64 ─┴─ FiLM（γ, β）→ [h, 速度] → 64 → (舵角, 目標速度)
 //   指示文側には「どの意図か」を当てる補助の頭もあり、画面に解釈として出す。
 #pragma once
@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 #include "lang.hpp"
-#include "render.hpp"
+#include "scene.hpp"
 
 namespace vd {
 
@@ -39,7 +39,7 @@ struct Policy {
     auto conv = [&](int ci, int co, int k, int st) { Conv c{ci, co, k, st, k / 2, nullptr, nullptr}; c.w = take((size_t)co * ci * k * k); c.b = take(co); return c; };
     auto lin = [&](int ni, int no) { Lin l{ni, no, nullptr, nullptr}; l.w = take((size_t)ni * no); l.b = take(no); return l; };
     c1 = conv(3, 24, 5, 2); c2 = conv(24, 32, 3, 2); c3 = conv(32, 48, 3, 2); c4 = conv(48, 64, 3, 1);
-    fc1 = lin(64 * 5 * 10, HID);
+    fc1 = lin(64 * (CAM_H / 8) * (CAM_W / 8), HID);
     emb = take((size_t)VOCAB * EMB);
     t1 = lin(EMB, TXT); gam = lin(TXT, HID); bet = lin(TXT, HID); cls = lin(TXT, N_INTENT);
     fc2 = lin(HID + 1, HID2); out = lin(HID2, 2);
