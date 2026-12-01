@@ -66,6 +66,8 @@ inline void roadQuad(Raster& R, const Track& tr, float s0, float s1, float d0, f
   R.quad(roadPt(tr, s0, d0), roadPt(tr, s0, d1), roadPt(tr, s1, d1), roadPt(tr, s1, d0), c, zb);
 }
 
+inline int gForceLight = -1;  // 実験用に信号の見た目だけを固定する（tools/light_probe.cpp）。-1 で本当の状態
+
 // 本線の信号機。日本の横型で、運転席から見て左から青・黄・赤。
 inline void drawSignal(Raster& R, const World& w, int k) {
   const Track& tr = w.track;
@@ -76,11 +78,11 @@ inline void drawSignal(Raster& R, const World& w, int k) {
   R.box(pos + nor * (ROAD_HALF * 0.5f + 0.6f), nor, ROAD_HALF + 1.4f, 0.15f, 5.15f, 5.3f, pole);
   V2 hc = pos + nor * 1.0f;
   R.box(hc, tan, 0.45f, 2.1f, 4.35f, 5.05f, hexc(0x3a3f45));
-  Sig l = w.lightOf(k);
+  int l = gForceLight >= 0 ? gForceLight : (int)w.lightOf(k);  // gForceLight: 実験用（3 = 全部消灯）
   const uint32_t on[3] = {0x30ff90, 0xffd020, 0xff2a20}, off[3] = {0x16301f, 0x352e12, 0x3a1513};
   for (int i = 0; i < 3; i++) {
     V2 q = hc - tan * 0.24f + nor * (0.66f - 0.66f * i);
-    bool lit = (int)l == i;
+    bool lit = l == i;
     float r = lit ? 0.3f : 0.26f;
     V2 a = q + nor * r, b = q - nor * r;
     R.quad({a.x, 4.7f + r, a.z}, {b.x, 4.7f + r, b.z}, {b.x, 4.7f - r, b.z}, {a.x, 4.7f - r, a.z}, hexc(lit ? on[i] : off[i]), 1e-3f);
