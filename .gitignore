@@ -1,0 +1,7 @@
+build/
+data/
+out/
+__pycache__/
+*.pyc
+model/p*.bin
+!model/policy.bin

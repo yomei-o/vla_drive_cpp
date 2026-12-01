@@ -1,0 +1,94 @@
+// lang.hpp — 指示文と、その文字 n-gram のハッシュ化（日本語でも英語でも同じ仕組み）。
+// train の言い回しだけで学習し、test の言い回しは評価で「初めて聞く言い方」として使う。
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "world.hpp"
+
+namespace vd {
+
+constexpr int VOCAB = 2048;
+constexpr int MAX_TOK = 96;
+
+struct Phrase { const char* text; int intent; bool test; };
+
+inline const std::vector<Phrase>& phrases() {
+  static const std::vector<Phrase> P = {
+      // 左車線キープ
+      {"左車線を走って", KEEP_LEFT, false}, {"左側の車線を維持して", KEEP_LEFT, false},
+      {"左のレーンをキープ", KEEP_LEFT, false}, {"普通に走って", KEEP_LEFT, false},
+      {"左車線をそのまま走行", KEEP_LEFT, false}, {"走行車線を走ってください", KEEP_LEFT, false},
+      {"keep the left lane", KEEP_LEFT, false}, {"drive in the left lane", KEEP_LEFT, false},
+      {"stay left", KEEP_LEFT, false}, {"just drive normally", KEEP_LEFT, false},
+      {"左の車線にいて", KEEP_LEFT, true}, {"hold the left lane please", KEEP_LEFT, true},
+      // 右車線キープ
+      {"右車線を走って", KEEP_RIGHT, false}, {"右側の車線を維持して", KEEP_RIGHT, false},
+      {"右のレーンをキープ", KEEP_RIGHT, false}, {"右車線に移って", KEEP_RIGHT, false},
+      {"追い越し車線を走って", KEEP_RIGHT, false},
+      {"keep the right lane", KEEP_RIGHT, false}, {"drive in the right lane", KEEP_RIGHT, false},
+      {"stay right", KEEP_RIGHT, false}, {"move to the right lane", KEEP_RIGHT, false},
+      {"右の車線にいて", KEEP_RIGHT, true}, {"hold the right lane please", KEEP_RIGHT, true},
+      // ゆっくり
+      {"ゆっくり走って", SLOW, false}, {"安全運転で", SLOW, false}, {"スピードを落として", SLOW, false},
+      {"のんびり行こう", SLOW, false}, {"徐行して", SLOW, false},
+      {"drive slowly", SLOW, false}, {"slow down", SLOW, false}, {"take it easy", SLOW, false},
+      {"ゆっくりめでお願い", SLOW, true}, {"go slow please", SLOW, true},
+      // 追い越し・急ぐ
+      {"急いで", OVERTAKE, false}, {"前の車を追い越して", OVERTAKE, false}, {"飛ばして", OVERTAKE, false},
+      {"追い越しながら速く走って", OVERTAKE, false}, {"遅い車は抜いて", OVERTAKE, false},
+      {"hurry up", OVERTAKE, false}, {"overtake the cars ahead", OVERTAKE, false},
+      {"go fast and pass slower cars", OVERTAKE, false},
+      {"急いでるので抜いていって", OVERTAKE, true}, {"pass them, we're in a hurry", OVERTAKE, true},
+      // 停止
+      {"止まって", STOP, false}, {"停車して", STOP, false}, {"ストップ", STOP, false}, {"ここで止めて", STOP, false},
+      {"stop", STOP, false}, {"stop the car", STOP, false}, {"stop here", STOP, false},
+      {"車を止めてください", STOP, true}, {"please stop now", STOP, true},
+  };
+  return P;
+}
+
+// UTF-8 をコードポイント列に。ASCII は小文字に、句読点と全角/半角スペースは区切りとして空白 1 つに。
+inline std::vector<uint32_t> normalize(const std::string& s) {
+  std::vector<uint32_t> cp;
+  for (size_t i = 0; i < s.size();) {
+    unsigned char c = s[i];
+    uint32_t u; int n;
+    if (c < 0x80) { u = c; n = 1; }
+    else if ((c >> 5) == 6) { u = c & 0x1f; n = 2; }
+    else if ((c >> 4) == 14) { u = c & 0x0f; n = 3; }
+    else { u = c & 0x07; n = 4; }
+    for (int k = 1; k < n && i + k < s.size(); k++) u = (u << 6) | (s[i + k] & 0x3f);
+    i += n;
+    if (u >= 'A' && u <= 'Z') u += 32;
+    if (u >= 0xFF21 && u <= 0xFF3A) u = u - 0xFF21 + 'a';  // 全角英字
+    if (u >= 0xFF41 && u <= 0xFF5A) u = u - 0xFF41 + 'a';
+    bool sep = u == ' ' || u == '\t' || u == '\n' || u == 0x3000 || u == 0x3001 || u == 0x3002 || u == 0xFF01 ||
+               u == 0xFF1F || u == 0xFF0C || u == 0xFF0E || (u < 0x80 && !((u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '\''));
+    if (sep) { if (!cp.empty() && cp.back() != ' ') cp.push_back(' '); continue; }
+    cp.push_back(u);
+  }
+  while (!cp.empty() && cp.back() == ' ') cp.pop_back();
+  return cp;
+}
+
+inline uint32_t fnv(uint32_t h, uint32_t v) {
+  for (int k = 0; k < 4; k++) { h ^= (v >> (8 * k)) & 255; h *= 16777619u; }
+  return h;
+}
+
+// 文字 1-gram と 2-gram、3-gram をハッシュで VOCAB 個のバケツに。長い文は MAX_TOK で打ち切る。
+inline std::vector<int> tokenize(const std::string& s) {
+  std::vector<uint32_t> c = normalize(s);
+  std::vector<int> ids;
+  auto add = [&](uint32_t h) { if ((int)ids.size() < MAX_TOK) ids.push_back((int)(h % VOCAB)); };
+  for (size_t i = 0; i < c.size(); i++) {
+    if (c[i] != ' ') add(fnv(fnv(2166136261u, 1), c[i]));
+    if (i + 1 < c.size()) add(fnv(fnv(fnv(2166136261u, 2), c[i]), c[i + 1]));
+    if (i + 2 < c.size()) add(fnv(fnv(fnv(fnv(2166136261u, 3), c[i]), c[i + 1]), c[i + 2]));
+  }
+  if (ids.empty()) ids.push_back(0);
+  return ids;
+}
+
+}  // namespace vd

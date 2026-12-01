@@ -1,0 +1,119 @@
+"""train.py — VLA（画像＋指示文 → 舵角・目標速度）の学習と書き出し。cpp/policy.hpp と同じ形。
+  python train.py out_policy.bin texts.tsv data_prefix... [--epochs N] [--init old.bin]
+  python train.py parity policy.bin texts.tsv data_prefix n     C++ の vla_tool infer と比べる用に出力を表示
+"""
+import sys, struct, time, argparse, numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+
+H, W, VOCAB, EMB, TXT, HID, HID2, NI = 40, 80, 2048, 32, 64, 128, 64, 5
+
+class DrivePolicy(nn.Module):
+    def __init__(s):
+        super().__init__()
+        s.c1 = nn.Conv2d(3, 24, 5, 2, 2); s.c2 = nn.Conv2d(24, 32, 3, 2, 1)
+        s.c3 = nn.Conv2d(32, 48, 3, 2, 1); s.c4 = nn.Conv2d(48, 64, 3, 1, 1)
+        s.fc1 = nn.Linear(64 * 5 * 10, HID)
+        s.emb = nn.Parameter(torch.randn(VOCAB, EMB) * 0.3)
+        s.t1 = nn.Linear(EMB, TXT); s.gam = nn.Linear(TXT, HID); s.bet = nn.Linear(TXT, HID); s.cls = nn.Linear(TXT, NI)
+        s.fc2 = nn.Linear(HID + 1, HID2); s.out = nn.Linear(HID2, 2)
+        for m in (s.gam, s.bet): nn.init.zeros_(m.weight); nn.init.zeros_(m.bias)
+
+    def text(s, tok, mask):  # tok: [T, L] long, mask: [T, L] float
+        e = (s.emb[tok] * mask[..., None]).sum(1) / mask.sum(1, keepdim=True)
+        t = F.relu(s.t1(e))
+        return s.gam(t), s.bet(t), s.cls(t)
+
+    def forward(s, img, speed, g, b):  # img: [B,3,H,W] float (-0.5..0.5)
+        x = F.relu(s.c1(img)); x = F.relu(s.c2(x)); x = F.relu(s.c3(x)); x = F.relu(s.c4(x))
+        h = F.relu(s.fc1(x.flatten(1)))
+        h = h * (1 + g) + b
+        h = torch.cat([h, speed[:, None] / 20], 1)
+        return s.out(F.relu(s.fc2(h)))
+
+    def tensors(s):
+        out = []
+        for c in (s.c1, s.c2, s.c3, s.c4): out += [c.weight, c.bias]
+        out += [s.fc1.weight, s.fc1.bias, s.emb]
+        for l in (s.t1, s.gam, s.bet, s.cls, s.fc2, s.out): out += [l.weight, l.bias]
+        return out
+
+def save(m, path):
+    a = np.concatenate([t.detach().cpu().float().numpy().ravel() for t in m.tensors()]).astype("<f4")
+    with open(path, "wb") as f: f.write(b"VLAD" + struct.pack("<II", 1, a.size) + a.tobytes())
+
+def load(m, path):
+    d = open(path, "rb").read(); assert d[:4] == b"VLAD"
+    n = struct.unpack("<I", d[8:12])[0]; a = np.frombuffer(d[12:12 + 4 * n], "<f4"); o = 0
+    with torch.no_grad():
+        for t in m.tensors(): k = t.numel(); t.copy_(torch.from_numpy(a[o:o + k].copy()).view_as(t)); o += k
+    assert o == n
+
+def load_texts(path):
+    rows = [l.rstrip("\n").split("\t") for l in open(path, encoding="utf-8") if l.strip()]
+    intent = np.array([int(r[0]) for r in rows]); test = np.array([int(r[1]) for r in rows])
+    ids = [[int(x) for x in r[3].split()] for r in rows]; L = max(map(len, ids))
+    tok = np.zeros((len(ids), L), np.int64); mask = np.zeros((len(ids), L), np.float32)
+    for i, v in enumerate(ids): tok[i, :len(v)] = v; mask[i, :len(v)] = 1
+    return intent, test, [r[2] for r in rows], torch.from_numpy(tok), torch.from_numpy(mask)
+
+def load_data(prefixes):
+    imgs, metas = [], []
+    for p in prefixes:
+        m = np.fromfile(p + ".meta", "<f4").reshape(-1, 6)
+        imgs.append(np.fromfile(p + ".img", np.uint8).reshape(-1, H, W, 3)[:len(m)]); metas.append(m)
+    return np.concatenate(imgs), np.concatenate(metas)
+
+def to_img(u8):  # [B,H,W,3] uint8 -> [B,3,H,W]
+    return u8.permute(0, 3, 1, 2).float() / 255 - 0.5
+
+def main():
+    if sys.argv[1] == "parity":
+        pol, tex, pre, n = sys.argv[2:6]
+        m = DrivePolicy(); load(m, pol); _, _, _, tok, mask = load_texts(tex)
+        img, meta = load_data([pre]); n = int(n)
+        with torch.no_grad():
+            ti = torch.from_numpy(meta[:n, 4].astype(np.int64))
+            g, b, _ = m.text(tok[ti], mask[ti])
+            o = m(to_img(torch.from_numpy(img[:n])), torch.from_numpy(meta[:n, 0]), g, b)
+        for r in o.numpy(): print("%.6f %.6f" % (r[0] * 0.5, r[1] * 20))
+        return
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out"); ap.add_argument("texts"); ap.add_argument("data", nargs="+")
+    ap.add_argument("--epochs", type=int, default=12); ap.add_argument("--init"); ap.add_argument("--lr", type=float, default=2e-3)
+    ap.add_argument("--bs", type=int, default=256); ap.add_argument("--threads", type=int, default=4)
+    a = ap.parse_args()
+    torch.set_num_threads(a.threads); torch.manual_seed(0)
+    intent, test, _, tok, mask = load_texts(a.texts)
+    img, meta = load_data(a.data)
+    N = len(meta); print("samples", N, flush=True)
+    img_t = torch.from_numpy(img); meta_t = torch.from_numpy(meta)
+    m = DrivePolicy()
+    if a.init: load(m, a.init)
+    opt = torch.optim.AdamW(m.parameters(), lr=a.lr, weight_decay=1e-4)
+    steps = a.epochs * (N // a.bs); sched = torch.optim.lr_scheduler.OneCycleLR(opt, a.lr, total_steps=steps, pct_start=0.1)
+    train_txt = np.where(test == 0)[0]
+    by_intent = [train_txt[intent[train_txt] == k] for k in range(NI)]
+    t0 = time.time(); st = 0
+    for ep in range(a.epochs):
+        perm = torch.randperm(N); tot = [0, 0, 0]; nb = 0
+        for i in range(0, N - a.bs + 1, a.bs):
+            idx = perm[i:i + a.bs]; mb = meta_t[idx]
+            x = to_img(img_t[idx])
+            # 明るさ・色の小さなゆらぎ
+            x = x * (1 + 0.1 * torch.randn(len(idx), 1, 1, 1)) + 0.04 * torch.randn(len(idx), 3, 1, 1)
+            # 指示文はその意図の「学習用の言い回し」からランダムに引き直す（言い回しに依存させない）
+            it = mb[:, 3].long().numpy()
+            ti = torch.from_numpy(np.array([np.random.choice(by_intent[k]) for k in it]))
+            g, b, logit = m.text(tok[ti], mask[ti])
+            o = m(x, mb[:, 0], g, b)
+            ls = F.smooth_l1_loss(o[:, 0], mb[:, 1] / 0.5, beta=0.05) * 4
+            lv = F.smooth_l1_loss(o[:, 1], mb[:, 2] / 20, beta=0.05)
+            lc = F.cross_entropy(logit, mb[:, 3].long())
+            loss = ls + lv + 0.1 * lc
+            opt.zero_grad(); loss.backward(); opt.step(); sched.step(); st += 1
+            tot[0] += ls.item(); tot[1] += lv.item(); tot[2] += lc.item(); nb += 1
+        print("epoch %d  steer %.4f  speed %.4f  cls %.4f  (%.0f s)" % (ep, tot[0] / nb, tot[1] / nb, tot[2] / nb, time.time() - t0), flush=True)
+        save(m, a.out)
+    print("saved", a.out)
+
+if __name__ == "__main__":
+    main()
