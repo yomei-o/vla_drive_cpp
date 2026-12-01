@@ -4,13 +4,20 @@
 #include <string>
 #include <vector>
 #include "policy.hpp"
+#include "sigtext.hpp"
+#include <chrono>
+#include <fstream>
+#include <sstream>
 
 using namespace vd;
 
 namespace {
 World world;
 SceneDeco deco;
-Policy policy;
+Policy polNgram, polSig;  // 言葉の理解: 文字 n-gram 版 / SigLIP 2 版（目の部分は別々に学習した 2 つの方策）
+Policy* policy = &polNgram;
+SigText sig;
+std::vector<int> needBuf;
 Expert expert;
 OnboardCam onboard;
 Raster screen;
@@ -29,7 +36,7 @@ double dist = 0;
 const float DT = 1.0f / 30;
 
 int argmaxIntent() {
-  auto p = policy.intentProbs(); int a = 0;
+  auto p = policy->intentProbs(); int a = 0;
   for (int i = 1; i < N_INTENT; i++) if (p[i] > p[a]) a = i;
   return a;
 }
@@ -47,16 +54,44 @@ void doReset() {
 extern "C" {
 EMSCRIPTEN_KEEPALIVE int vd_init(int w, int h) {
   screen.resize(w, h);
-  FILE* f = std::fopen("/policy.bin", "rb");
-  if (!f) return 0;
-  std::fseek(f, 0, SEEK_END); long n = std::ftell(f); std::fseek(f, 0, SEEK_SET);
-  std::vector<char> d(n); size_t r = std::fread(d.data(), 1, n, f); std::fclose(f);
-  if (r != (size_t)n || !policy.load(d.data(), d.size())) return 0;
-  policy.setText(text);
+  auto rd = [](const char* path) { std::ifstream f(path, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); return ss.str(); };
+  std::string a = rd("/policy.bin"), b = rd("/policy_siglip.bin");
+  if (!polNgram.load(a.data(), a.size()) || !polSig.load(b.data(), b.size())) return 0;
+  polNgram.setText(text);
   doReset();
   return 1;
 }
-EMSCRIPTEN_KEEPALIVE void vd_set_text(const char* t) { text = t; policy.setText(text); }
+EMSCRIPTEN_KEEPALIVE void vd_set_text(const char* t) { text = t; polNgram.setText(text); }
+// ---- SigLIP 2（JS が /sig/ に tw0.bin, tw1.bin, tok.json, html5_entities.txt を置いてから呼ぶ）
+EMSCRIPTEN_KEEPALIVE int vd_sig_load() {
+  auto rd = [](const std::string& path) { std::ifstream f(path, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); return ss.str(); };
+  try {
+    sig.load(rd("/sig/tw0.bin") + rd("/sig/tw1.bin"), rd("/sig/tok.json"), rd("/sig/html5_entities.txt"));
+  } catch (...) { return 0; }
+  return 1;
+}
+// この文に要る埋め込み表の塊: [個数, 番号...]
+EMSCRIPTEN_KEEPALIVE int* vd_sig_needed(const char* t) {
+  needBuf = sig.neededChunks(t);
+  needBuf.insert(needBuf.begin(), (int)needBuf.size());
+  return needBuf.data();
+}
+EMSCRIPTEN_KEEPALIVE void vd_sig_add_chunk(int c) {
+  char nm[40]; std::snprintf(nm, sizeof nm, "/sig/emb/e%03d.bin", c);
+  std::ifstream f(nm, std::ios::binary); std::stringstream ss; ss << f.rdbuf();
+  sig.addChunk(c, ss.str());
+  std::remove(nm);
+}
+// 文を SigLIP で 768 次元にして SigLIP 版の方策に渡す。かかった時間（ms）、失敗なら -1
+EMSCRIPTEN_KEEPALIVE double vd_sig_set_text(const char* t) {
+  auto t0 = std::chrono::steady_clock::now();
+  auto v = sig.encode(t);
+  if (v.empty()) return -1;
+  polSig.setTextVec(v.data(), t);
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+// 0 = 文字 n-gram 版, 1 = SigLIP 2 版
+EMSCRIPTEN_KEEPALIVE void vd_set_textmode(int m) { policy = m ? &polSig : &polNgram; }
 EMSCRIPTEN_KEEPALIVE void vd_set_mode(int m) { mode = m; manualSteer = world.ego.steer; manualV = world.ego.v; }
 EMSCRIPTEN_KEEPALIVE void vd_set_view(int v) { view = v; }
 EMSCRIPTEN_KEEPALIVE void vd_set_keys(int k) { keys = k; }
@@ -77,7 +112,7 @@ EMSCRIPTEN_KEEPALIVE void vd_step(int n) {
     float es, ev; expert.act(world, it, DT, es, ev);
     onboard.capture(world, deco, camImg.data());
     float s = es, v = ev;
-    if (mode == 0) policy.act(camImg.data(), world.ego.v, s, v);
+    if (mode == 0) policy->act(camImg.data(), world.ego.v, s, v);
     else if (mode == 2) {
       float tgt = (keys & 4) ? 0.35f : (keys & 8) ? -0.35f : 0.f;
       manualSteer += std::clamp(tgt - manualSteer, -1.5f * DT, 1.5f * DT);
@@ -101,7 +136,7 @@ EMSCRIPTEN_KEEPALIVE uint32_t* vd_cam() { return camRGBA.data(); }
 // 画面表示用の数値: [速度, 舵角, 目標速度, 横位置, 衝突の種類(1 車,2 横道の車,3 歩行者,9 コースアウト), 衝突回数, 走行距離, 時刻, 意図の確率 x5, 他車数, 信号無視]
 EMSCRIPTEN_KEEPALIVE float* vd_info() {
   static float o[16];
-  auto p = policy.intentProbs();
+  auto p = policy->intentProbs();
   o[0] = world.ego.v; o[1] = lastSteer; o[2] = lastV; o[3] = world.ego.d;
   o[4] = crashTimer >= 0 ? (world.collided ? (float)world.crashKind : 9.f) : 0.f; o[5] = (float)crashes; o[6] = (float)dist; o[7] = world.time;
   for (int i = 0; i < N_INTENT; i++) o[8 + i] = p[i];

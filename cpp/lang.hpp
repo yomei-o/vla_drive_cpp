@@ -11,39 +11,46 @@ namespace vd {
 constexpr int VOCAB = 2048;
 constexpr int MAX_TOK = 96;
 
-struct Phrase { const char* text; int intent; bool test; };
+// split: 0 = 学習用, 1 = 評価用（学習用と言葉が近い言い換え）, 2 = 難しい評価用（学習用とほとんど文字を共有しない言い換え）
+struct Phrase { const char* text; int intent; int test; };
 
 inline const std::vector<Phrase>& phrases() {
   static const std::vector<Phrase> P = {
       // 左車線キープ
-      {"左車線を走って", KEEP_LEFT, false}, {"左側の車線を維持して", KEEP_LEFT, false},
-      {"左のレーンをキープ", KEEP_LEFT, false}, {"普通に走って", KEEP_LEFT, false},
-      {"左車線をそのまま走行", KEEP_LEFT, false}, {"走行車線を走ってください", KEEP_LEFT, false},
-      {"keep the left lane", KEEP_LEFT, false}, {"drive in the left lane", KEEP_LEFT, false},
-      {"stay left", KEEP_LEFT, false}, {"just drive normally", KEEP_LEFT, false},
-      {"左の車線にいて", KEEP_LEFT, true}, {"hold the left lane please", KEEP_LEFT, true},
+      {"左車線を走って", KEEP_LEFT, 0}, {"左側の車線を維持して", KEEP_LEFT, 0},
+      {"左のレーンをキープ", KEEP_LEFT, 0}, {"普通に走って", KEEP_LEFT, 0},
+      {"左車線をそのまま走行", KEEP_LEFT, 0}, {"走行車線を走ってください", KEEP_LEFT, 0},
+      {"keep the left lane", KEEP_LEFT, 0}, {"drive in the left lane", KEEP_LEFT, 0},
+      {"stay left", KEEP_LEFT, 0}, {"just drive normally", KEEP_LEFT, 0},
+      {"左の車線にいて", KEEP_LEFT, 1}, {"hold the left lane please", KEEP_LEFT, 1},
       // 右車線キープ
-      {"右車線を走って", KEEP_RIGHT, false}, {"右側の車線を維持して", KEEP_RIGHT, false},
-      {"右のレーンをキープ", KEEP_RIGHT, false}, {"右車線に移って", KEEP_RIGHT, false},
-      {"追い越し車線を走って", KEEP_RIGHT, false},
-      {"keep the right lane", KEEP_RIGHT, false}, {"drive in the right lane", KEEP_RIGHT, false},
-      {"stay right", KEEP_RIGHT, false}, {"move to the right lane", KEEP_RIGHT, false},
-      {"右の車線にいて", KEEP_RIGHT, true}, {"hold the right lane please", KEEP_RIGHT, true},
+      {"右車線を走って", KEEP_RIGHT, 0}, {"右側の車線を維持して", KEEP_RIGHT, 0},
+      {"右のレーンをキープ", KEEP_RIGHT, 0}, {"右車線に移って", KEEP_RIGHT, 0},
+      {"追い越し車線を走って", KEEP_RIGHT, 0},
+      {"keep the right lane", KEEP_RIGHT, 0}, {"drive in the right lane", KEEP_RIGHT, 0},
+      {"stay right", KEEP_RIGHT, 0}, {"move to the right lane", KEEP_RIGHT, 0},
+      {"右の車線にいて", KEEP_RIGHT, 1}, {"hold the right lane please", KEEP_RIGHT, 1},
       // ゆっくり
-      {"ゆっくり走って", SLOW, false}, {"安全運転で", SLOW, false}, {"スピードを落として", SLOW, false},
-      {"のんびり行こう", SLOW, false}, {"徐行して", SLOW, false},
-      {"drive slowly", SLOW, false}, {"slow down", SLOW, false}, {"take it easy", SLOW, false},
-      {"ゆっくりめでお願い", SLOW, true}, {"go slow please", SLOW, true},
+      {"ゆっくり走って", SLOW, 0}, {"安全運転で", SLOW, 0}, {"スピードを落として", SLOW, 0},
+      {"のんびり行こう", SLOW, 0}, {"徐行して", SLOW, 0},
+      {"drive slowly", SLOW, 0}, {"slow down", SLOW, 0}, {"take it easy", SLOW, 0},
+      {"ゆっくりめでお願い", SLOW, 1}, {"go slow please", SLOW, 1},
       // 追い越し・急ぐ
-      {"急いで", OVERTAKE, false}, {"前の車を追い越して", OVERTAKE, false}, {"飛ばして", OVERTAKE, false},
-      {"追い越しながら速く走って", OVERTAKE, false}, {"遅い車は抜いて", OVERTAKE, false},
-      {"hurry up", OVERTAKE, false}, {"overtake the cars ahead", OVERTAKE, false},
-      {"go fast and pass slower cars", OVERTAKE, false},
-      {"急いでるので抜いていって", OVERTAKE, true}, {"pass them, we're in a hurry", OVERTAKE, true},
+      {"急いで", OVERTAKE, 0}, {"前の車を追い越して", OVERTAKE, 0}, {"飛ばして", OVERTAKE, 0},
+      {"追い越しながら速く走って", OVERTAKE, 0}, {"遅い車は抜いて", OVERTAKE, 0},
+      {"hurry up", OVERTAKE, 0}, {"overtake the cars ahead", OVERTAKE, 0},
+      {"go fast and pass slower cars", OVERTAKE, 0},
+      {"急いでるので抜いていって", OVERTAKE, 1}, {"pass them, we're in a hurry", OVERTAKE, 1},
       // 停止
-      {"止まって", STOP, false}, {"停車して", STOP, false}, {"ストップ", STOP, false}, {"ここで止めて", STOP, false},
-      {"stop", STOP, false}, {"stop the car", STOP, false}, {"stop here", STOP, false},
-      {"車を止めてください", STOP, true}, {"please stop now", STOP, true},
+      {"止まって", STOP, 0}, {"停車して", STOP, 0}, {"ストップ", STOP, 0}, {"ここで止めて", STOP, 0},
+      {"stop", STOP, 0}, {"stop the car", STOP, 0}, {"stop here", STOP, 0},
+      {"車を止めてください", STOP, 1}, {"please stop now", STOP, 1},
+      // ---- 難しい評価用（split 2）。どの手がかりで当てるかを見るため、学習用とはなるべく違う言葉で
+      {"いつも通りに運転して", KEEP_LEFT, 2}, {"cruise along as usual", KEEP_LEFT, 2},
+      {"追い越し車線に入って", KEEP_RIGHT, 2}, {"use the passing lane", KEEP_RIGHT, 2},
+      {"減速して", SLOW, 2}, {"安全第一でお願いします", SLOW, 2}, {"reduce your speed", SLOW, 2},
+      {"スピードを上げて", OVERTAKE, 2}, {"追い抜いて", OVERTAKE, 2}, {"speed up and get past them", OVERTAKE, 2},
+      {"ブレーキをかけて停まって", STOP, 2}, {"その場で待機", STOP, 2}, {"halt", STOP, 2}, {"bring the car to a halt", STOP, 2},
   };
   return P;
 }

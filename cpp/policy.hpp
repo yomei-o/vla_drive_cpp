@@ -16,7 +16,7 @@ namespace vd {
 struct Conv { int ci, co, k, st, pad; const float *w, *b; };
 struct Lin { int ni, no; const float *w, *b; };
 
-constexpr int EMB = 32, TXT = 64, HID = 128, HID2 = 64;
+constexpr int EMB = 32, TXT = 64, HID = 128, HID2 = 64, SIG_TXT_IN = 768;
 
 struct Policy {
   std::vector<float> buf;
@@ -24,6 +24,7 @@ struct Policy {
   Lin fc1, t1, gam, bet, cls, fc2, out;
   const float* emb = nullptr;
   bool ok = false;
+  bool sig = false;  // true: 言葉側は SigLIP 2 の 768 次元を受け取る（版 2）
   // 指示文ごとのキャッシュ
   std::vector<float> g, b, logits;
   std::string cachedText;
@@ -32,7 +33,8 @@ struct Policy {
     ok = false;
     if (bytes < 12 || std::memcmp(data, "VLAD", 4) != 0) return false;
     uint32_t ver, n; std::memcpy(&ver, (const char*)data + 4, 4); std::memcpy(&n, (const char*)data + 8, 4);
-    if (ver != 1 || bytes < 12 + (size_t)n * 4) return false;
+    if ((ver != 1 && ver != 2) || bytes < 12 + (size_t)n * 4) return false;
+    sig = ver == 2;
     buf.resize(n); std::memcpy(buf.data(), (const char*)data + 12, (size_t)n * 4);
     const float* p = buf.data();
     auto take = [&](size_t k) { const float* q = p; p += k; return q; };
@@ -40,8 +42,8 @@ struct Policy {
     auto lin = [&](int ni, int no) { Lin l{ni, no, nullptr, nullptr}; l.w = take((size_t)ni * no); l.b = take(no); return l; };
     c1 = conv(3, 24, 5, 2); c2 = conv(24, 32, 3, 2); c3 = conv(32, 48, 3, 2); c4 = conv(48, 64, 3, 1);
     fc1 = lin(64 * (CAM_H / 8) * (CAM_W / 8), HID);
-    emb = take((size_t)VOCAB * EMB);
-    t1 = lin(EMB, TXT); gam = lin(TXT, HID); bet = lin(TXT, HID); cls = lin(TXT, N_INTENT);
+    if (!sig) { emb = take((size_t)VOCAB * EMB); t1 = lin(EMB, TXT); }
+    else { emb = nullptr; t1 = lin(SIG_TXT_IN, TXT); } gam = lin(TXT, HID); bet = lin(TXT, HID); cls = lin(TXT, N_INTENT);
     fc2 = lin(HID + 1, HID2); out = lin(HID2, 2);
     if ((size_t)(p - buf.data()) != n) return false;
     cachedText = "\x01";
@@ -86,11 +88,20 @@ struct Policy {
   void setText(const std::string& text) {
     if (text == cachedText) return;
     cachedText = text;
+    if (sig) return;  // SigLIP 版は setTextVec を使う
     std::vector<int> ids = tokenize(text);
     float e[EMB] = {0}, t[TXT];
     for (int id : ids) for (int k = 0; k < EMB; k++) e[k] += emb[(size_t)id * EMB + k];
     for (int k = 0; k < EMB; k++) e[k] /= (float)ids.size();
     linear(t1, e, t, true);
+    g.resize(HID); b.resize(HID); logits.resize(N_INTENT);
+    linear(gam, t, g.data(), false); linear(bet, t, b.data(), false); linear(cls, t, logits.data(), false);
+  }
+  // SigLIP 版: 正規化済みの 768 次元から γ, β と意図
+  void setTextVec(const float* v, const std::string& key) {
+    cachedText = key;
+    float t[TXT];
+    linear(t1, v, t, true);
     g.resize(HID); b.resize(HID); logits.resize(N_INTENT);
     linear(gam, t, g.data(), false); linear(bet, t, b.data(), false); linear(cls, t, logits.data(), false);
   }

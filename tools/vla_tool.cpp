@@ -2,8 +2,10 @@
 //   vla_tool render  trackSeed sceneSeed out.ppm [w h]       追跡視点と車載カメラの絵
 //   vla_tool texts   out.tsv                                  指示文の一覧とトークン
 //   vla_tool gen     out_prefix episodes seed0 [policy.bin p_policy]   データ生成（DAgger は policy を渡す）
-//   vla_tool eval    policy.bin|expert episodes split [seed0]  閉ループ評価（split: train|test）
-//   vla_tool infer   policy.bin prefix n                       データの先頭 n 件に推論（Python との一致確認用）
+//   vla_tool eval    policy.bin|expert episodes split [seed0] [temb.bin]  閉ループ評価（split: train|test|hard）
+//   vla_tool infer   policy.bin prefix n [temb.bin]            データの先頭 n 件に推論（Python との一致確認用）
+//   vla_tool textcls policy.bin [temb.bin]                     指示文 → 意図の分類だけを全文で確かめる
+//   （temb.bin: SigLIP 版の方策用。texts.tsv の行の順に 768 次元。tools/sig_tool.cpp で作る）
 //   vla_tool frames  policy.bin|expert trackSeed "指示文" nframes outdir [every]
 #include <cstdio>
 #include <cstdlib>
@@ -31,7 +33,18 @@ static bool loadPolicy(Policy& P, const char* path) {
   if (!readFile(path, d) || !P.load(d.data(), d.size())) { std::fprintf(stderr, "cannot load %s\n", path); return false; }
   return true;
 }
-static std::vector<int> phrasesOf(int intent, bool test) {
+static std::vector<float> gTemb;  // SigLIP の文ベクトル（texts.tsv の行の順。先頭は phrases() と同じ並び）
+static bool loadTemb(const char* path) {
+  std::vector<char> d; if (!readFile(path, d)) { std::fprintf(stderr, "cannot read %s\n", path); return false; }
+  gTemb.resize(d.size() / 4); std::memcpy(gTemb.data(), d.data(), gTemb.size() * 4); return true;
+}
+// 方策に指示文を渡す（n-gram 版は文字列、SigLIP 版は前もって計算したベクトル）
+static void applyText(Policy& P, int phraseIdx) {
+  const char* t = phrases()[phraseIdx].text;
+  if (P.sig) P.setTextVec(&gTemb[(size_t)phraseIdx * SIG_TXT_IN], t); else P.setText(t);
+}
+static int splitOf(const std::string& s) { return s == "train" ? 0 : s == "test" ? 1 : 2; }
+static std::vector<int> phrasesOf(int intent, int test) {
   std::vector<int> v;
   const auto& P = phrases();
   for (int i = 0; i < (int)P.size(); i++) if (P[i].intent == intent && P[i].test == test) v.push_back(i);
@@ -146,8 +159,10 @@ int main(int argc, char** argv) {
   if (cmd == "eval" && argc >= 5) {
     bool expert = std::string(argv[2]) == "expert";
     Policy P; if (!expert && !loadPolicy(P, argv[2])) return 1;
-    int eps = std::atoi(argv[3]); bool test = std::string(argv[4]) == "test";
+    int eps = std::atoi(argv[3]); int test = splitOf(argv[4]);
     uint32_t seed0 = argc >= 6 ? std::atoi(argv[5]) : 777;
+    if (argc >= 7 && !loadTemb(argv[6])) return 1;
+    if (P.sig && gTemb.empty()) { std::fprintf(stderr, "SigLIP policy needs temb.bin\n"); return 1; }
     OnboardCam oc; std::vector<uint8_t> img(CAM_W * CAM_H * 3);
     std::printf("%-16s %5s %6s %7s %8s %8s %8s %7s %6s\n", "intent", "eps", "crash", "offroad", "laneErr", "speed", "passed", "textOK", "redRun");
     long allRed = 0;
@@ -159,9 +174,8 @@ int main(int argc, char** argv) {
         World w; w.reset(4000 + r.irange(1000), r.next(), 4 + r.irange(9), it == KEEP_RIGHT ? 1 : 0, r.uni(5, 14), 12);
         SceneDeco dc; buildDeco(w.track, dc);
         Expert ex;
-        const char* text = phrases()[ph[e % ph.size()]].text;
         if (!expert) {
-          P.setText(text);
+          applyText(P, ph[e % ph.size()]);
           auto pr = P.intentProbs(); int am = 0; for (int i = 1; i < N_INTENT; i++) if (pr[i] > pr[am]) am = i;
           textOK += am == it;
         } else textOK++;
@@ -195,14 +209,30 @@ int main(int argc, char** argv) {
   if (cmd == "infer" && argc >= 5) {
     Policy P; if (!loadPolicy(P, argv[2])) return 1;
     std::string pre = argv[3]; int n = std::atoi(argv[4]);
+    if (argc >= 6 && !loadTemb(argv[5])) return 1;
     FILE* fi = std::fopen((pre + ".img").c_str(), "rb"); FILE* fm = std::fopen((pre + ".meta").c_str(), "rb");
     std::vector<uint8_t> img(CAM_W * CAM_H * 3); float m[6];
     for (int i = 0; i < n; i++) {
       if (std::fread(img.data(), 1, img.size(), fi) != img.size() || std::fread(m, 4, 6, fm) != 6) break;
-      P.setText(phrases()[(int)m[4]].text);
+      applyText(P, (int)m[4]);
       float s, v; P.act(img.data(), m[0], s, v);
       std::printf("%.6f %.6f\n", s, v);
     }
+    return 0;
+  }
+  if (cmd == "textcls" && argc >= 3) {
+    Policy P; if (!loadPolicy(P, argv[2])) return 1;
+    if (argc >= 4 && !loadTemb(argv[3])) return 1;
+    int ok[3] = {0, 0, 0}, n[3] = {0, 0, 0};
+    for (int i = 0; i < (int)phrases().size(); i++) {
+      applyText(P, i);
+      auto pr = P.intentProbs(); int am = 0; for (int k = 1; k < N_INTENT; k++) if (pr[k] > pr[am]) am = k;
+      const Phrase& ph = phrases()[i];
+      n[ph.test]++; ok[ph.test] += am == ph.intent;
+      if (ph.test) std::printf("%s %s -> %s (%.2f)%s%s\n", ph.test == 1 ? "test" : "hard", ph.text, intentName(am), pr[am],
+                               am == ph.intent ? "" : "   x 正解は ", am == ph.intent ? "" : intentName(ph.intent));
+    }
+    std::printf("train %d/%d  test %d/%d  hard %d/%d\n", ok[0], n[0], ok[1], n[1], ok[2], n[2]);
     return 0;
   }
   if (cmd == "frames" && argc >= 7) {

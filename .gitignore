@@ -5,3 +5,5 @@ __pycache__/
 *.pyc
 model/p*.bin
 !model/policy.bin
+model/ps*.bin
+!model/policy_siglip.bin

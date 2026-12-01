@@ -73,7 +73,10 @@
   </section>
   <aside>
     <div class="panel">
-      <h2>VLA の解釈（指示文 → 意図）</h2>
+      <h2>言葉の理解</h2>
+      <div class="seg" id="tmodes"><button data-t="0" class="on">文字 n-gram</button><button data-t="1">SigLIP 2</button></div>
+      <div class="note" id="sigstat">文字の並びの統計で読む軽い方式。SigLIP 2 は事前学習済みの言語・画像モデルの言葉側（約 2.8 億パラメータ、初回に約 100 MB 読み込み）。</div>
+      <h2 style="margin-top:12px">VLA の解釈（指示文 → 意図）</h2>
       <div id="bars"></div>
     </div>
     <div class="panel">
@@ -124,8 +127,55 @@ createVD().then(M => {
   const view = document.getElementById("view").getContext("2d");
   const cam = document.getElementById("cam").getContext("2d");
   const img = view.createImageData(W, H), cimg = cam.createImageData(128, 64);
-  const setText = t => { const n = M.lengthBytesUTF8(t) + 1, p = M._malloc(n); M.stringToUTF8(t, p, n); M._vd_set_text(p); M._free(p); };
   const $ = id => document.getElementById(id);
+  const withStr = (t, f) => { const n = M.lengthBytesUTF8(t) + 1, p = M._malloc(n); M.stringToUTF8(t, p, n); const r = f(p); M._free(p); return r; };
+  const paint = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+  // ---- SigLIP 2: 使うと決めたときに重みを取ってきて Wasm の中の C++ で文をベクトルにする
+  let textMode = 0, sigState = 0, sigBusy = Promise.resolve();  // sigState: 0 未読込, 1 読込中, 2 使える, -1 失敗
+  const stat = s => { $("sigstat").textContent = s; };
+  async function fetchTo(url, path, label) {
+    const r = await fetch(url); if (!r.ok) throw new Error(url + " " + r.status);
+    const total = +r.headers.get("content-length") || 0, rd = r.body.getReader(), parts = []; let got = 0;
+    for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length;
+      if (label) stat(`${label} ${(got / 1e6).toFixed(0)}${total ? " / " + (total / 1e6).toFixed(0) : ""} MB`); }
+    const buf = new Uint8Array(got); let o = 0; for (const p of parts) { buf.set(p, o); o += p.length; }
+    M.FS.writeFile(path, buf);
+  }
+  async function loadSig() {
+    sigState = 1;
+    try {
+      M.FS.mkdir("/sig"); M.FS.mkdir("/sig/emb");
+      for (const [f, l] of [["tw0.bin", "重み 1/2"], ["tw1.bin", "重み 2/2"], ["tok.json", "トークナイザ"], ["html5_entities.txt", ""]])
+        await fetchTo("siglip/" + f, "/sig/" + f, "SigLIP 2 を読み込み中: " + l);
+      stat("SigLIP 2 を準備中…"); await paint();
+      if (!M._vd_sig_load()) throw new Error("load");
+      for (const f of ["tw0.bin", "tw1.bin", "tok.json"]) M.FS.unlink("/sig/" + f);
+      sigState = 2;
+    } catch (e) { sigState = -1; stat("SigLIP 2 を読み込めませんでした: " + e.message); }
+  }
+  async function sigText(t) {
+    const p = withStr(t, p => M._vd_sig_needed(p)) / 4, n = M.HEAP32[p], need = Array.from(M.HEAP32.subarray(p + 1, p + 1 + n));
+    for (const c of need) { await fetchTo(`siglip/emb/e${String(c).padStart(3, "0")}.bin`, `/sig/emb/e${String(c).padStart(3, "0")}.bin`); M._vd_sig_add_chunk(c); }
+    stat("SigLIP 2 で解釈中…（数秒かかります）"); await paint();
+    const ms = withStr(t, p => M._vd_sig_set_text(p));
+    stat(ms < 0 ? "SigLIP 2 で解釈できませんでした" : `SigLIP 2 で解釈しました（${(ms / 1000).toFixed(1)} 秒）。この結果で運転しています。`);
+  }
+  const setText = t => {
+    withStr(t, p => M._vd_set_text(p));
+    if (textMode === 1) sigBusy = sigBusy.then(() => sigState === 2 ? sigText(t) : null);
+  };
+  $("tmodes").onclick = async e => {
+    const m = e.target.dataset.t; if (m === undefined) return;
+    for (const b of $("tmodes").children) b.classList.toggle("on", b === e.target);
+    textMode = +m;
+    if (textMode === 0) { M._vd_set_textmode(0); stat("文字の並びの統計で読む軽い方式で運転しています。"); return; }
+    sigBusy = sigBusy.then(async () => {
+      if (sigState === 0) await loadSig();
+      if (sigState !== 2) return;
+      await sigText($("cmd").value);
+      if (textMode === 1) M._vd_set_textmode(1);
+    });
+  };
   // 指示
   $("cmdform").onsubmit = e => { e.preventDefault(); setText($("cmd").value); };
   for (const [t, test] of CHIPS) {
@@ -178,6 +228,10 @@ createVD().then(M => {
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
+  // URL で指示文と言葉の方式を指定できる: ?text=減速して&lang=siglip
+  const q = new URLSearchParams(location.search);
+  if (q.get("text")) { $("cmd").value = q.get("text"); setText(q.get("text")); }
+  if (q.get("lang") === "siglip") $("tmodes").children[1].click();
 });
 </script>
 </body>
